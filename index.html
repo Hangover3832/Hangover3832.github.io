@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en" class="scroll-smooth">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AlexL — Sheet Metal Bender & Open Source Maker</title>
+<meta name="description" content="AlexL — professional sheet metal bender from Switzerland, building open source AI tooling for ComfyUI.">
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<script>
+tailwind.config = {
+  theme: {
+    extend: {
+      fontFamily: {
+        sans: ['Inter', 'sans-serif'],
+        mono: ['JetBrains Mono', 'monospace'],
+      },
+      colors: {
+        ink: '#07080c',
+        glass: 'rgba(255,255,255,0.04)',
+        edge: 'rgba(255,255,255,0.09)',
+        steel: '#8b9bb4',
+        amber: '#f0a04b',
+      }
+    }
+  }
+}
+</script>
+<style>
+  body { background:#07080c; }
+  .aurora {
+    position: fixed; inset: 0; z-index: -2; overflow: hidden; pointer-events: none;
+  }
+  .blob { position:absolute; border-radius:9999px; filter: blur(110px); opacity:.35; }
+  .blob-1 { width:44rem; height:44rem; top:-12rem; left:-10rem; background:radial-gradient(circle,#3b2f63,#1a1530 70%); animation: drift 26s ease-in-out infinite alternate; }
+  .blob-2 { width:38rem; height:38rem; top:30%; right:-14rem; background:radial-gradient(circle,#173a4d,#0c1c26 70%); animation: drift 32s ease-in-out infinite alternate-reverse; }
+  .blob-3 { width:34rem; height:34rem; bottom:-10rem; left:25%; background:radial-gradient(circle,#4d2f1c,#241209 70%); animation: drift 38s ease-in-out infinite alternate; }
+  @keyframes drift { from { transform: translate(0,0) scale(1);} to { transform: translate(6rem,-3rem) scale(1.15);} }
+
+  .glass {
+    background: rgba(255,255,255,0.045);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid rgba(255,255,255,0.09);
+    box-shadow: 0 8px 32px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,255,255,0.07);
+  }
+  .glass-hover { transition: transform .35s cubic-bezier(.2,.8,.2,1), border-color .35s, box-shadow .35s, background .35s; }
+  .glass-hover:hover {
+    transform: translateY(-6px);
+    border-color: rgba(240,160,75,0.35);
+    background: rgba(255,255,255,0.07);
+    box-shadow: 0 18px 50px rgba(0,0,0,0.5), 0 0 0 1px rgba(240,160,75,0.12), inset 0 1px 0 rgba(255,255,255,0.1);
+  }
+  .text-grad { background: linear-gradient(100deg,#f5f7fb 20%, #f0a04b 55%, #8b9bb4 90%); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .hairline { height:1px; background: linear-gradient(90deg, transparent, rgba(255,255,255,0.18), transparent); }
+  .badge { border:1px solid rgba(255,255,255,0.12); background:rgba(255,255,255,0.05); backdrop-filter: blur(8px); }
+  .noise::before {
+    content:""; position:fixed; inset:0; z-index:-1; opacity:.05; pointer-events:none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.6'/%3E%3C/svg%3E");
+  }
+  .fold { position:relative; overflow:hidden; }
+  .fold::after {
+    content:""; position:absolute; top:0; left:-70%; width:40%; height:100%;
+    background: linear-gradient(100deg, transparent, rgba(255,255,255,0.09), transparent);
+    transform: skewX(-18deg); animation: sweep 7s ease-in-out infinite;
+  }
+  @keyframes sweep { 0%,60% { left:-70%; } 100% { left:140%; } }
+  ::-webkit-scrollbar { width:10px; } ::-webkit-scrollbar-track { background:#0a0b10; }
+  ::-webkit-scrollbar-thumb { background:#232633; border-radius:8px; }
+</style>
+</head>
+<body class="noise text-slate-200 font-sans antialiased selection:bg-amber/30">
+
+<div class="aurora">
+  <div class="blob blob-1"></div>
+  <div class="blob blob-2"></div>
+  <div class="blob blob-3"></div>
+</div>
+
+<!-- Nav -->
+<nav class="fixed top-0 inset-x-0 z-50">
+  <div class="max-w-5xl mx-auto px-4 pt-4">
+    <div class="glass rounded-2xl flex items-center justify-between px-5 py-3">
+      <a href="#top" class="font-mono font-semibold text-sm tracking-widest text-white">
+        AL<span class="text-amber">·</span>EXL
+      </a>
+      <div class="hidden sm:flex items-center gap-6 text-sm text-slate-400">
+        <a href="#about" class="hover:text-white transition">About</a>
+        <a href="#projects" class="hover:text-white transition">Projects</a>
+        <a href="#craft" class="hover:text-white transition">Craft</a>
+        <a href="https://github.com/Hangover3832" target="_blank" rel="noopener"
+           class="badge rounded-lg px-3 py-1.5 text-slate-200 hover:border-amber/40 transition flex items-center gap-2">
+          <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-2.17c-3.2.7-3.87-1.36-3.87-1.36-.53-1.32-1.28-1.68-1.28-1.68-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.23 2.76.12 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.2.68.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+          GitHub
+        </a>
+      </div>
+    </div>
+  </div>
+</nav>
+
+<!-- Hero -->
+<header id="top" class="relative pt-36 pb-24 px-4">
+  <div class="max-w-5xl mx-auto grid md:grid-cols-[1fr_auto] gap-12 items-center">
+    <div>
+      <div class="badge inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-xs font-mono tracking-wide text-slate-300 mb-6">
+        <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+        Switzerland · Sheet Metal Bending × AI Tooling
+      </div>
+      <h1 class="text-5xl sm:text-7xl font-extrabold tracking-tight leading-[1.05]">
+        <span class="text-grad">AlexL</span>
+      </h1>
+      <p class="mt-4 text-xl sm:text-2xl font-light text-slate-300">
+        Professional sheet metal bender by day,<br class="hidden sm:block">
+        open source builder by night.
+      </p>
+      <p class="mt-6 max-w-xl text-slate-400 leading-relaxed">
+        I bend precision into steel — and bend models into useful tools. Creator of a
+        suite of open source ComfyUI nodes bringing vision models like
+        <span class="text-slate-200 font-medium">Moondream</span>,
+        <span class="text-slate-200 font-medium">Recognize Anything</span> and
+        <span class="text-slate-200 font-medium">Kosmos-2</span> to the generative AI pipeline.
+      </p>
+      <div class="mt-8 flex flex-wrap gap-4">
+        <a href="#projects" class="fold rounded-xl px-6 py-3 font-semibold text-ink bg-amber hover:brightness-110 transition shadow-lg shadow-amber/20">
+          View my work
+        </a>
+        <a href="https://github.com/Hangover3832" target="_blank" rel="noopener"
+           class="glass glass-hover rounded-xl px-6 py-3 font-semibold text-slate-200">
+          github.com/Hangover3832
+        </a>
+      </div>
+    </div>
+
+    <!-- Avatar card -->
+    <div class="justify-self-center">
+      <div class="glass glass-hover rounded-3xl p-6 w-64 text-center fold">
+        <img src="https://avatars.githubusercontent.com/u/116489681?v=4" alt="AlexL"
+             class="w-32 h-32 mx-auto rounded-2xl border border-white/10 shadow-xl" loading="lazy">
+        <p class="mt-4 font-semibold text-white text-lg">AlexL</p>
+        <p class="font-mono text-xs text-slate-400">@Hangover3832</p>
+        <div class="hairline my-4"></div>
+        <div class="flex justify-around text-center">
+          <div><p class="font-bold text-white">11</p><p class="text-[10px] uppercase tracking-wider text-slate-500">Repos</p></div>
+          <div><p class="font-bold text-white">7</p><p class="text-[10px] uppercase tracking-wider text-slate-500">Followers</p></div>
+          <div><p class="font-bold text-white">110+</p><p class="text-[10px] uppercase tracking-wider text-slate-500">Stars</p></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<!-- About -->
+<section id="about" class="px-4 py-10">
+  <div class="max-w-5xl mx-auto">
+    <div class="glass rounded-3xl p-8 sm:p-12 grid md:grid-cols-2 gap-10">
+      <div>
+        <p class="font-mono text-xs tracking-[0.25em] uppercase text-amber mb-3">01 — About</p>
+        <h2 class="text-3xl font-bold text-white mb-4">Two crafts, one mindset</h2>
+        <p class="text-slate-400 leading-relaxed mb-4">
+          Bending sheet metal is about tolerances, sequencing and knowing exactly how
+          material reacts under force. Building AI tools is the same discipline: measure,
+          iterate, ship. Both leave you with something that works precisely because
+          it was made with care.
+        </p>
+        <p class="text-slate-400 leading-relaxed">
+          From the workshop to the workflow graph — I build tools that make complex
+          models feel simple to anyone using them.
+        </p>
+      </div>
+      <div class="grid grid-cols-2 gap-4 self-center">
+        <div class="glass glass-hover rounded-2xl p-5">
+          <p class="text-2xl">🔩</p>
+          <p class="mt-2 font-semibold text-white">Sheet Metal Bending</p>
+          <p class="text-sm text-slate-400">Professional CNC press brake work</p>
+        </div>
+        <div class="glass glass-hover rounded-2xl p-5">
+          <p class="text-2xl">🐍</p>
+          <p class="mt-2 font-semibold text-white">Python</p>
+          <p class="text-sm text-slate-400">Custom nodes & integrations</p>
+        </div>
+        <div class="glass glass-hover rounded-2xl p-5">
+          <p class="text-2xl">🧠</p>
+          <p class="mt-2 font-semibold text-white">AI Tooling</p>
+          <p class="text-sm text-slate-400">ComfyUI · multimodal vision models</p>
+        </div>
+        <div class="glass glass-hover rounded-2xl p-5">
+          <p class="text-2xl">🇨🇭</p>
+          <p class="mt-2 font-semibold text-white">Switzerland</p>
+          <p class="text-sm text-slate-400">Precision is a way of life</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Projects -->
+<section id="projects" class="px-4 py-10">
+  <div class="max-w-5xl mx-auto">
+    <div class="mb-8">
+      <p class="font-mono text-xs tracking-[0.25em] uppercase text-amber mb-3">02 — Projects</p>
+      <h2 class="text-3xl font-bold text-white">Open source on GitHub</h2>
+      <p class="text-slate-400 mt-2">Selected work from <a href="https://github.com/Hangover3832" target="_blank" rel="noopener" class="text-amber hover:underline">github.com/Hangover3832</a> — 11 repositories.</p>
+    </div>
+
+    <div class="grid sm:grid-cols-2 gap-6">
+      <!-- Moondream -->
+      <a href="https://github.com/Hangover3832/ComfyUI-Hangover-Moondream" target="_blank" rel="noopener" class="glass glass-hover rounded-3xl p-7 block">
+        <div class="flex items-start justify-between">
+          <span class="text-3xl">🌙</span>
+          <div class="flex gap-2 font-mono text-xs">
+            <span class="badge rounded-lg px-2.5 py-1 text-slate-300">★ 45</span>
+            <span class="badge rounded-lg px-2.5 py-1 text-slate-300">⑓ 6</span>
+          </div>
+        </div>
+        <h3 class="mt-4 text-xl font-bold text-white">ComfyUI-Hangover-Moondream</h3>
+        <p class="mt-2 text-slate-400 text-sm leading-relaxed">
+          Moondream node for ComfyUI — a lightweight multimodal LLM that lets you "talk to"
+          your images inside the generative workflow.
+        </p>
+        <div class="mt-5 flex gap-2 text-[11px] font-mono">
+          <span class="rounded-full bg-blue-500/15 text-blue-300 border border-blue-400/20 px-2.5 py-0.5">Python</span>
+          <span class="rounded-full bg-purple-500/15 text-purple-300 border border-purple-400/20 px-2.5 py-0.5">Vision LLM</span>
+        </div>
+      </a>
+
+      <!-- Nodes -->
+      <a href="https://github.com/Hangover3832/ComfyUI-Hangover-Nodes" target="_blank" rel="noopener" class="glass glass-hover rounded-3xl p-7 block">
+        <div class="flex items-start justify-between">
+          <span class="text-3xl">🧩</span>
+          <div class="flex gap-2 font-mono text-xs">
+            <span class="badge rounded-lg px-2.5 py-1 text-slate-300">★ 41</span>
+            <span class="badge rounded-lg px-2.5 py-1 text-slate-300">⑓ 8</span>
+          </div>
+        </div>
+        <h3 class="mt-4 text-xl font-bold text-white">ComfyUI-Hangover-Nodes</h3>
+        <p class="mt-2 text-slate-400 text-sm leading-relaxed">
+          A toolbox of practical ComfyUI nodes: Kosmos-2 interrogation with element masks,
+          image scale-to-bounding-box, inpainting model makers and smarter metadata control.
+        </p>
+        <div class="mt-5 flex gap-2 text-[11px] font-mono">
+          <span class="rounded-full bg-blue-500/15 text-blue-300 border border-blue-400/20 px-2.5 py-0.5">Python</span>
+          <span class="rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/20 px-2.5 py-0.5">Toolbox</span>
+        </div>
+      </a>
+
+      <!-- Recognize Anything -->
+      <a href="https://github.com/Hangover3832/ComfyUI-Hangover-Recognize_Anything" target="_blank" rel="noopener" class="glass glass-hover rounded-3xl p-7 block">
+        <div class="flex items-start justify-between">
+          <span class="text-3xl">👁️</span>
+          <div class="flex gap-2 font-mono text-xs">
+            <span class="badge rounded-lg px-2.5 py-1 text-slate-300">★ 22</span>
+            <span class="badge rounded-lg px-2.5 py-1 text-slate-300">⑓ 5</span>
+          </div>
+        </div>
+        <h3 class="mt-4 text-xl font-bold text-white">Hangover-Recognize_Anything</h3>
+        <p class="mt-2 text-slate-400 text-sm leading-relaxed">
+          Recognize Anything Model (RAM) integration for ComfyUI — automatic image tagging
+          to drive prompts from what's actually in the picture.
+        </p>
+        <div class="mt-5 flex gap-2 text-[11px] font-mono">
+          <span class="rounded-full bg-blue-500/15 text-blue-300 border border-blue-400/20 px-2.5 py-0.5">Python</span>
+          <span class="rounded-full bg-pink-500/15 text-pink-300 border border-pink-400/20 px-2.5 py-0.5">Image Recognition</span>
+        </div>
+      </a>
+
+      <!-- Utils -->
+      <a href="https://github.com/Hangover3832/ComfyUI_Hangover-Utils" target="_blank" rel="noopener" class="glass glass-hover rounded-3xl p-7 block">
+        <div class="flex items-start justify-between">
+          <span class="text-3xl">🛠️</span>
+          <div class="flex gap-2 font-mono text-xs">
+            <span class="badge rounded-lg px-2.5 py-1 text-slate-300">★ 2</span>
+            <span class="badge rounded-lg px-2.5 py-1 text-slate-300">⑓ 1</span>
+          </div>
+        </div>
+        <h3 class="mt-4 text-xl font-bold text-white">ComfyUI_Hangover-Utils</h3>
+        <p class="mt-2 text-slate-400 text-sm leading-relaxed">
+          Various utility nodes for ComfyUI — the small quality-of-life helpers that keep
+          workflows tidy. Actively maintained.
+        </p>
+        <div class="mt-5 flex gap-2 text-[11px] font-mono">
+          <span class="rounded-full bg-blue-500/15 text-blue-300 border border-blue-400/20 px-2.5 py-0.5">Python</span>
+          <span class="rounded-full bg-amber/15 text-amber border border-amber/25 px-2.5 py-0.5">Active</span>
+        </div>
+      </a>
+    </div>
+
+    <a href="https://github.com/Hangover3832?tab=repositories" target="_blank" rel="noopener"
+       class="mt-8 glass glass-hover rounded-2xl px-6 py-4 flex items-center justify-center gap-3 text-slate-300 font-medium">
+      See all 11 repositories
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 8l4 4m0 0l-4 4m4-4H3"/></svg>
+    </a>
+  </div>
+</section>
+
+<!-- Craft -->
+<section id="craft" class="px-4 py-10 mb-6">
+  <div class="max-w-5xl mx-auto">
+    <div class="glass rounded-3xl p-8 sm:p-12">
+      <p class="font-mono text-xs tracking-[0.25em] uppercase text-amber mb-3">03 — Philosophy</p>
+      <blockquote class="text-2xl sm:text-3xl font-light text-slate-200 leading-snug max-w-3xl">
+        “A good bend, like a good node, is one click of effort
+        <span class="text-grad font-medium">and zero surprises downstream</span>.”
+      </blockquote>
+      <p class="mt-6 text-slate-400 text-sm font-mono">— the workshop rule I code by</p>
+    </div>
+  </div>
+</section>
+
+<!-- Footer -->
+<footer class="px-4 pb-10">
+  <div class="max-w-5xl mx-auto">
+    <div class="glass rounded-3xl px-8 py-8 flex flex-col sm:flex-row items-center justify-between gap-6">
+      <div>
+        <p class="font-semibold text-white">AlexL</p>
+        <p class="text-sm text-slate-500">Sheet metal bender · Open source builder · Switzerland</p>
+      </div>
+      <div class="flex items-center gap-3">
+        <a href="https://github.com/Hangover3832" target="_blank" rel="noopener" aria-label="GitHub"
+           class="glass glass-hover rounded-xl p-3 text-slate-300">
+          <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-2.17c-3.2.7-3.87-1.36-3.87-1.36-.53-1.32-1.28-1.68-1.28-1.68-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.23 2.76.12 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.2.68.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+        </a>
+        <span class="font-mono text-xs text-slate-600">© 2026 AlexL · built with TailwindCSS</span>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<div class="max-w-5xl mx-auto px-4 pb-8 text-center">
+  <p class="font-mono text-[11px] text-slate-600">
+    Created by
+    <a href="https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata" target="_blank" rel="noopener" class="text-slate-500 hover:text-amber transition underline decoration-slate-700 underline-offset-2">Qwen4 35B A3B</a>
+    using
+    <a href="https://github.com/Niko1221/Strata" target="_blank" rel="noopener" class="text-slate-500 hover:text-amber transition underline decoration-slate-700 underline-offset-2">The Strata Engine</a>
+  </p>
+</div>
+
+</body>
+</html>
