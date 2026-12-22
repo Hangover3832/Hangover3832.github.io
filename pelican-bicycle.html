@@ -1,0 +1,681 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Voxel Pelican on a Bicycle</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#9fd9f2;}
+  #hud{position:fixed;left:14px;bottom:12px;font-family:system-ui,sans-serif;
+       font-size:13px;color:#fff;background:rgba(20,40,60,.55);padding:8px 12px;
+       border-radius:8px;pointer-events:none;}
+</style>
+</head>
+<body>
+<div id="hud">🦩🚲 Voxel Pelican &mdash; drag to orbit, scroll to zoom, right-drag to pan</div>
+<script type="importmap">
+{ "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+/* ============================== renderer / scene ============================== */
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fd9f2);
+scene.fog = new THREE.Fog(0x9fd9f2, 190, 560);
+
+const camera = new THREE.PerspectiveCamera(55, innerWidth/innerHeight, 0.1, 1500);
+camera.position.set(48, 34, 54);
+
+const renderer = new THREE.WebGLRenderer({ antialias:true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(2, 20, -6);
+controls.enableDamping = true;
+controls.maxPolarAngle = 1.48;
+controls.minDistance = 18;
+controls.maxDistance = 320;
+
+/* ============================== lighting ============================== */
+scene.add(new THREE.HemisphereLight(0xcfeaff, 0xe8d08a, 0.55));
+
+const sunLight = new THREE.DirectionalLight(0xfff1cf, 1.35);
+sunLight.position.set(140, 175, 95);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.left = -150; sunLight.shadow.camera.right = 150;
+sunLight.shadow.camera.top = 150;   sunLight.shadow.camera.bottom = -150;
+sunLight.shadow.camera.far = 600;
+sunLight.shadow.bias = -0.0004;
+scene.add(sunLight);
+
+/* ============================== helpers ============================== */
+const CUBE = new THREE.BoxGeometry(1,1,1);
+const UP = new THREE.Vector3(0,1,0);
+const matCache = new Map();
+function mat(hex){
+  if(!matCache.has(hex)) matCache.set(hex, new THREE.MeshLambertMaterial({color:hex}));
+  return matCache.get(hex);
+}
+function glowMat(hex, opacity=1){
+  return new THREE.MeshBasicMaterial({color:hex, transparent:opacity<1, opacity});
+}
+
+function box(p, x,y,z, sx,sy,sz, c, o={}){
+  const m = new THREE.Mesh(CUBE, o.glow ? glowMat(c, o.opacity ?? 1) : mat(c));
+  m.scale.set(sx,sy,sz);
+  m.position.set(x,y,z);
+  if(o.rx) m.rotation.x=o.rx;
+  if(o.ry) m.rotation.y=o.ry;
+  if(o.rz) m.rotation.z=o.rz;
+  m.castShadow = o.cast !== false;
+  m.receiveShadow = o.recv !== false;
+  p.add(m);
+  return m;
+}
+
+/* rounded voxel blob: fills an ellipsoid with cubes of `step`, random palette colors */
+function blob(p, cx,cy,cz, rx,ry,rz, palette, step=2, o={}){
+  for(let x=cx-rx; x<=cx+rx; x+=step)
+    for(let y=cy-ry; y<=cy+ry; y+=step)
+      for(let z=cz-rz; z<=cz+rz; z+=step){
+        const dx=(x-cx)/rx, dy=(y-cy)/ry, dz=(z-cz)/rz;
+        if(dx*dx+dy*dy+dz*dz <= 1.02){
+          const c = Array.isArray(palette) ? palette[(Math.random()*palette.length)|0] : palette;
+          box(p, x,y,z, step,step,step, c, o);
+        }
+      }
+}
+
+/* beam of voxel segments between two points */
+function beam(p, a, b, size, c, o={}){
+  const d = new THREE.Vector3().subVectors(b,a);
+  const len = d.length();
+  const n = Math.max(2, Math.ceil(len/(size*0.85)));
+  for(let i=0;i<=n;i++){
+    const t=i/n;
+    box(p, a.x+d.x*t, a.y+d.y*t, a.z+d.z*t, size,size,size, c, o);
+  }
+}
+
+/* dynamic segment (for legs): unit-Y box stretched & oriented between two points */
+function makeSeg(c, thick){
+  const m = new THREE.Mesh(CUBE, mat(c));
+  m.scale.set(thick,1,thick);
+  m.castShadow = true;
+  return m;
+}
+const _d = new THREE.Vector3(), _q = new THREE.Quaternion();
+function updateSeg(m, a, b){
+  _d.subVectors(b,a);
+  const len = Math.max(_d.length(), 0.001);
+  m.position.copy(a).addScaledVector(_d, 0.5);
+  m.quaternion.setFromUnitVectors(UP, _d.normalize());
+  m.scale.y = len;
+}
+
+const rand = (a,b)=> a + Math.random()*(b-a);
+const pick = arr => arr[(Math.random()*arr.length)|0];
+
+/* ============================== terrain: sea, sand, boardwalk ============================== */
+const DECK_Y = 6;           // top surface of the boardwalk
+const SEA_Y  = 2;           // sea surface height
+
+// sand beach (z from 6 outward)
+box(scene, 0, 0, 112, 560, 2, 212, 0xf0d690, {cast:false});
+// wet-sand strip near the water
+box(scene, 0, 0.9, 8, 560, 0.4, 6, 0xd8b877, {cast:false});
+
+// sea
+box(scene, 0, 1, -232, 560, 2, 430, 0x2f7fb5, {cast:false});
+// darker deep-water band further out
+box(scene, 0, 1.2, -380, 560, 2, 140, 0x256a9c, {cast:false});
+
+/* boardwalk planks along x */
+const plankColors = [0x9a6b45, 0x8a5d3b, 0xa5744c, 0x916240];
+for(let x=-96; x<=96; x+=3.2){
+  box(scene, x, DECK_Y-0.5, -6, 3.0, 1, 16, pick(plankColors), {recv:true});
+}
+// edge trim boards
+box(scene, 0, DECK_Y+0.1, -13.8, 192, 1.2, 1.0, 0x6e4a2e);
+box(scene, 0, DECK_Y+0.1,  1.8, 192, 1.2, 1.0, 0x6e4a2e);
+// support posts down into the sand
+for(let x=-90; x<=90; x+=15){
+  box(scene, x, 3, -13, 1.6, 4.5, 1.6, 0x6e4a2e);
+  box(scene, x, 3,   1, 1.6, 4.5, 1.6, 0x6e4a2e);
+}
+
+/* rope fence along the sea edge */
+const posts = [];
+for(let x=-84; x<=84; x+=12){
+  box(scene, x, DECK_Y+2, -13.4, 1.1, 4, 1.1, 0x7c5a3a);
+  box(scene, x, DECK_Y+4.1, -13.4, 1.5, 0.6, 1.5, 0x5d422a);
+  posts.push(x);
+}
+for(let i=0;i<posts.length-1;i++){
+  box(scene, (posts[i]+posts[i+1])/2, DECK_Y+3.2, -13.4, 12, 0.5, 0.5, 0xd9c49a);
+}
+
+/* animated waves */
+const waves = [];
+for(let i=0;i<80;i++){
+  const nearShore = Math.random() < 0.35;
+  const x = rand(-130,130);
+  const z = -18 - Math.pow(Math.random(),1.4)*55;
+  const s = rand(2,3.6);
+  const c = nearShore && z>-26 ? 0xeaf7fb : pick([0x5fa8d8, 0x7cc0e8, 0x3f8fc4]);
+  const w = box(scene, x, SEA_Y+0.2, z, s, s*0.5, s, c, {cast:false});
+  waves.push({m:w, phase: rand(0,Math.PI*2), base: SEA_Y+0.2});
+}
+// shore foam line
+for(let x=-140;x<=140;x+=4){
+  const f = box(scene, x+rand(-1,1), SEA_Y+0.3, rand(5.2,7.4), rand(2.4,4), 1, rand(1.6,2.6), 0xf4fbfd, {cast:false});
+  waves.push({m:f, phase:rand(0,6), base:SEA_Y+0.3});
+}
+
+/* ============================== the sun & clouds ============================== */
+const sun = box(scene, 170, 150, -140, 20, 20, 20, 0xffd94a, {glow:true, cast:false});
+box(scene, 170, 150, -140, 30, 8, 8, 0xffe98a, {glow:true, cast:false}); // flare bars
+box(scene, 170, 150, -140, 8, 30, 8, 0xffe98a, {glow:true, cast:false});
+
+const clouds = [];
+function makeCloud(x,y,z,s){
+  const g = new THREE.Group();
+  blob(g, 0,0,0, s*1.6, s*0.7, s, [0xffffff,0xf2f7fa,0xe6eef4], s*0.8, {cast:false});
+  blob(g, s*1.2,-s*0.1,s*0.3, s, s*0.55, s*0.7, [0xffffff,0xeef4f8], s*0.8, {cast:false});
+  blob(g,-s*1.1, s*0.05,-s*0.2, s*0.9, s*0.5, s*0.6, [0xffffff,0xf6fafc], s*0.8, {cast:false});
+  g.position.set(x,y,z);
+  scene.add(g);
+  clouds.push({g, speed: rand(1.6,3.4)});
+}
+makeCloud(-90, 82, -120, 5);
+makeCloud( 20, 92, -160, 6);
+makeCloud( 90, 78, -90, 4.5);
+makeCloud(-40, 88,  40, 5);
+makeCloud(130, 85,  60, 4);
+makeCloud(-140, 95, -20, 5.5);
+
+/* ============================== bicycle ============================== */
+const FRAME = 0x2b7a78, FRAME_DARK = 0x215e5c;
+const TIRE = 0x333338, RIM = 0xd9dde2, METAL = 0x9aa0a6;
+
+function makeWheel(R){
+  const g = new THREE.Group();
+  const N = 26;
+  for(let i=0;i<N;i++){                       // chunky voxel tire
+    const a = i/N*Math.PI*2;
+    box(g, Math.cos(a)*R, Math.sin(a)*R, 0, 2.0, 1.7, 2.4, TIRE, {rz:a});
+  }
+  for(let i=0;i<16;i++){                      // rim ring
+    const a = i/16*Math.PI*2;
+    box(g, Math.cos(a)*(R-2), Math.sin(a)*(R-2), 0, 1.3, 1.1, 1.1, RIM, {rz:a});
+  }
+  box(g, 0,0,0, 2.4, 2.4, 3.0, METAL);        // hub
+  for(let i=0;i<8;i++){                       // radial spokes
+    const a = i/8*Math.PI*2;
+    const dir = new THREE.Vector3(Math.cos(a), Math.sin(a), 0);
+    const sp = new THREE.Mesh(CUBE, mat(METAL));
+    sp.scale.set(0.45, R-2.6, 0.45);
+    sp.quaternion.setFromUnitVectors(UP, dir);
+    sp.position.copy(dir).multiplyScalar((R-2)/2 + 0.4);
+    g.add(sp);
+  }
+  box(g, 0, -(R-3.4), 1.6, 1.1, 1.8, 0.8, 0xff8c1a);  // reflector
+  return g;
+}
+
+const bikeGroup = new THREE.Group();          // origin sits on the deck at z=-6 lane
+bikeGroup.position.set(0, DECK_Y, -6);
+scene.add(bikeGroup);
+
+const BB = new THREE.Vector3(-2, 9, 0);       // bottom bracket center
+const rearHub  = new THREE.Vector3(-20, 10, 0);
+const frontHub = new THREE.Vector3( 22, 10, 0);
+
+const wheelR = makeWheel(10); wheelR.position.copy(rearHub);  bikeGroup.add(wheelR);
+const wheelF = makeWheel(10); wheelF.position.copy(frontHub); bikeGroup.add(wheelF);
+
+// frame tubes (voxel beams)
+beam(bikeGroup, BB, new THREE.Vector3(-8,25,0), 1.7, FRAME);            // seat tube
+beam(bikeGroup, BB, new THREE.Vector3(16,20,0), 1.7, FRAME);            // down tube
+beam(bikeGroup, new THREE.Vector3(-7.4,24.5,0), new THREE.Vector3(16,23.5,0), 1.7, FRAME); // top tube
+beam(bikeGroup, new THREE.Vector3(16,20,0), new THREE.Vector3(17.6,26.5,0), 1.8, FRAME_DARK); // head tube
+beam(bikeGroup, new THREE.Vector3(16.4,19.4,0), frontHub, 1.5, FRAME_DARK);  // fork
+beam(bikeGroup, BB, rearHub, 1.4, FRAME);                               // chainstay
+beam(bikeGroup, new THREE.Vector3(-8,24,0), rearHub, 1.4, FRAME);       // seat stay
+
+// handlebar: stem + bar across z, grips, bell
+beam(bikeGroup, new THREE.Vector3(17.6,26.5,0), new THREE.Vector3(20.4,29.2,0), 1.4, METAL);
+box(bikeGroup, 20.4, 29.4, 0, 1.5, 1.5, 13.5, METAL);
+box(bikeGroup, 20.4, 29.4,  6.6, 1.9, 1.9, 3.0, 0x4a3826); // grips
+box(bikeGroup, 20.4, 29.4, -6.6, 1.9, 1.9, 3.0, 0x4a3826);
+box(bikeGroup, 19.6, 30.6,  4.4, 1.6, 1.4, 1.6, 0xf2c53d); // bicycle bell
+box(bikeGroup, 19.6, 31.5,  4.4, 0.7, 0.7, 0.7, 0xd8a92a);
+
+// saddle with nose + rails
+beam(bikeGroup, new THREE.Vector3(-8,25,0), new THREE.Vector3(-8,26.4,0), 1.6, METAL);
+box(bikeGroup, -8, 27.3, 0, 6.4, 1.7, 4.4, 0x2c2c31);
+box(bikeGroup, -4.8, 27.3, 0, 3.0, 1.3, 2.6, 0x2c2c31);
+
+// crankset (rotates): chainring + cranks + pedals
+const crank = new THREE.Group();
+crank.position.copy(BB);
+bikeGroup.add(crank);
+for(let i=0;i<12;i++){                        // chainring
+  const a=i/12*Math.PI*2;
+  box(crank, Math.cos(a)*5.2, Math.sin(a)*5.2, 0, 1.2, 1.2, 0.9, 0x4a4a50);
+}
+box(crank, 0,0,0, 2.6,2.6,8.6, METAL);        // spindle
+box(crank,  2.75, 0,  3.8, 6.4, 1.3, 1.3, METAL); // crank arm right
+box(crank, -2.75, 0, -3.8, 6.4, 1.3, 1.3, METAL); // crank arm left
+const pedalR = box(crank,  5.5, 0,  4.7, 3.2, 1.0, 2.0, 0x303035);
+const pedalL = box(crank, -5.5, 0, -4.7, 3.2, 1.0, 2.0, 0x303035);
+
+// chain: two voxel runs between chainring and rear cog
+beam(bikeGroup, new THREE.Vector3(BB.x, BB.y+5.2, 0), new THREE.Vector3(rearHub.x, rearHub.y+2.4, 0), 0.8, 0x3c3c42, {cast:false});
+beam(bikeGroup, new THREE.Vector3(BB.x, BB.y-5.2, 0), new THREE.Vector3(rearHub.x, rearHub.y-2.4, 0), 0.8, 0x3c3c42, {cast:false});
+for(let i=0;i<8;i++){                          // rear cog
+  const a=i/8*Math.PI*2;
+  box(bikeGroup, rearHub.x+Math.cos(a)*2.4, rearHub.y+Math.sin(a)*2.4, 0, 0.9,0.9,1.6, 0x4a4a50);
+}
+
+// front basket with freshly caught fish
+const basket = new THREE.Group();
+basket.position.set(24.6, 28.2, 0);
+bikeGroup.add(basket);
+box(basket, 0,-1.6,0, 6.0,1.0,5.4, 0xb98a5a);                 // floor
+box(basket,  2.7, 0.6, 0, 0.8, 3.6, 5.4, 0xa87a4c);           // walls
+box(basket, -2.7, 0.6, 0, 0.8, 3.6, 5.4, 0xa87a4c);
+box(basket, 0, 0.6,  2.4, 6.0, 3.6, 0.8, 0xa87a4c);
+box(basket, 0, 0.6, -2.4, 6.0, 3.6, 0.8, 0xa87a4c);
+for(let i=0;i<5;i++) box(basket, -2.2+i*1.1, 0.6, 2.9, 0.5,3.4,0.4, 0x8f6538); // weave detail
+// big blue fish leaning over the rim
+box(basket, 0.4, 2.6, 0.6, 4.2, 2.0, 1.6, 0x5f93b8, {rz:0.25});
+box(basket, -2.0, 3.2, 0.6, 1.4, 2.2, 0.6, 0x4a7a9c, {rz:0.25}); // tail fin
+box(basket, 1.9, 3.0, 1.5, 0.8, 0.8, 0.4, 0x20242a);             // eye
+// small orange fish peeking out
+box(basket, -1.2, 2.2, -1.4, 2.4, 1.2, 1.1, 0xf28f3b, {rz:-0.4});
+
+// water bottle in a cage on the down tube
+box(bikeGroup, 7.5, 14.6, 0, 1.9, 4.4, 1.9, 0xf4f6f8);
+box(bikeGroup, 7.5, 17.1, 0, 1.2, 1.0, 1.2, 0x3f7fbf);
+box(bikeGroup, 7.5, 12.2, 0, 2.3, 0.6, 2.3, METAL, {cast:false});
+
+// fork reflector + rear light
+box(bikeGroup, 18.5, 14.5, 0, 0.9, 1.6, 1.4, 0xff8c1a);
+box(bikeGroup, -21.8, 17.5, 0, 0.8, 1.2, 1.6, 0xd8342c);
+
+/* ============================== the pelican ============================== */
+const pelican = new THREE.Group();
+bikeGroup.add(pelican);
+
+const WHITE=[0xffffff,0xf7f9fa,0xeef2f5];
+const GREY =[0x8d99a6,0x7c8894,0x9aa5b1];
+
+// body (leaning forward over the handlebars)
+blob(pelican, -4, 34, 0, 9.5, 7.5, 6.5, WHITE, 2);
+// belly sag toward the saddle
+blob(pelican, -6, 29.5, 0, 6, 4, 5, WHITE, 2);
+// neck rising to the head
+blob(pelican,  1, 39, 0, 4.5, 5.5, 4, WHITE, 2);
+// head
+blob(pelican,  6, 44, 0, 5.2, 4.8, 4.6, WHITE, 2);
+// little crest feathers at the back of the head
+box(pelican, 1.5, 47.5, 0,   2, 2, 2, 0xe8ecef);
+box(pelican, -0.5, 46.5, 0,  2, 1.6, 1.6, 0xdde3e8);
+
+// the Great Beak: long, tapering, slightly downturned
+{
+  let bx=9.5, by=43.2;
+  for(let i=0;i<6;i++){
+    const s = 3.4 - i*0.42;
+    box(pelican, bx+i*2.1, by-i*0.55, 0, 2.3, s, 2.6-i*0.28, i<2?0xf6a83c:0xef9a2d);
+  }
+  box(pelican, 22.6, 40.2, 0, 1.2, 1.2, 1.2, 0xe08a20); // tip hook
+  // gular pouch hanging under the beak base
+  blob(pelican, 12.5, 39.6, 0, 4.6, 3.2, 3.2, [0xf7c463,0xf2b84e], 1.8);
+}
+
+// eyes: white patch + black pupil on each side
+for(const s of [1,-1]){
+  box(pelican, 7.5, 45.8, s*4.2, 2.6, 2.6, 1.0, 0xffffff);
+  box(pelican, 8.2, 46.0, s*4.9, 1.3, 1.3, 0.6, 0x14181d);
+  box(pelican, 7.9, 46.3, s*5.2, 0.4, 0.4, 0.2, 0xffffff); // glint
+}
+
+// wings reaching down/forward to the grips (shoulder -> elbow -> hand)
+for(const s of [1,-1]){
+  const shoulder = new THREE.Vector3(-3, 37.5, s*5.6);
+  const elbow    = new THREE.Vector3( 8, 32.5, s*6.4);
+  const hand     = new THREE.Vector3(20.2, 30.2, s*6.4);
+  beam(pelican, shoulder, elbow, 2.6, GREY[0]);
+  beam(pelican, elbow, hand, 2.2, GREY[1]);
+  blob(pelican, shoulder.x, shoulder.y, shoulder.z, 3.4, 3.4, 2.2, GREY, 1.8); // shoulder feathering
+  box(pelican, hand.x, hand.y, hand.z, 2.6, 2.2, 2.6, 0x6f7a86);               // "hand" on grip
+}
+// trailing wing-tip feathers (dark)
+for(const s of [1,-1]){
+  box(pelican, -13.5, 35.5, s*4.6, 5.2, 1.6, 2.2, 0x5d6771, {rz:0.35});
+  box(pelican, -15.5, 34.0, s*5.2, 4.4, 1.4, 2.0, 0x525c66, {rz:0.3});
+}
+// tail
+box(pelican, -15.5, 30.5, 0, 5.6, 1.8, 5.0, GREY[0], {rz:0.42});
+box(pelican, -18.2, 29.2, 0, 4.2, 1.5, 3.6, 0x5d6771, {rz:0.42});
+
+// red scarf fluttering behind the neck
+const scarf = [];
+for(let i=0;i<4;i++){
+  const m = box(pelican, -2-i*2.6, 38.5, -2.5-i*1.2, 2.6, 1.1, 2.2, i%2?0xd8342c:0xe84a3f);
+  scarf.push({m, x:m.position.x, y:m.position.y, z:m.position.z, i});
+}
+
+/* ---- animated legs with two-bone IK (hip -> knee -> pedal) ---- */
+const HIP = { x:-8.5, y:27.5 };
+const L1 = 12.5, L2 = 12.5, CRANK_R = 5.5;
+const legs = [];
+for(const s of [1,-1]){
+  const hip    = new THREE.Vector3(HIP.x, HIP.y, s*2.6);
+  const thigh  = makeSeg(0xf6a83c, 1.9);
+  const shin   = makeSeg(0xef9a2d, 1.5);
+  const foot   = box(bikeGroup, 0,0,0, 3.6, 1.0, 2.8, 0xf6a83c); // webbed foot
+  bikeGroup.add(thigh, shin);
+  legs.push({hip, thigh, shin, foot, phase: s>0 ? 0 : Math.PI, fz: s*4.7});
+}
+const _foot = new THREE.Vector3(), _knee = new THREE.Vector3();
+
+function updateLeg(leg, theta){
+  // pedal position in bike-local space
+  _foot.set(BB.x + Math.cos(theta+leg.phase)*CRANK_R,
+            BB.y + Math.sin(theta+leg.phase)*CRANK_R,
+            leg.fz);
+  leg.foot.position.copy(_foot).add(new THREE.Vector3(0.9, 1.1, 0));
+
+  // 2D IK in the x-y plane, knee bending forward (+x)
+  const hx=leg.hip.x, hy=leg.hip.y;
+  let dx=_foot.x-hx, dy=_foot.y-hy;
+  let d=Math.min(Math.hypot(dx,dy), L1+L2-0.05);
+  d=Math.max(d, Math.abs(L1-L2)+0.05);
+  const a=Math.atan2(dy,dx);
+  const alpha=Math.acos(THREE.MathUtils.clamp((L1*L1+d*d-L2*L2)/(2*L1*d), -1, 1));
+  const ka=a+alpha;
+  _knee.set(hx+Math.cos(ka)*L1, hy+Math.sin(ka)*L1, (leg.hip.z+_foot.z)/2);
+
+  updateSeg(leg.thigh, leg.hip, _knee);
+  updateSeg(leg.shin, _knee, _foot);
+}
+
+/* ============================== lighthouse island ============================== */
+{
+  const g = new THREE.Group();
+  g.position.set(-95, 0, -60);
+  scene.add(g);
+  blob(g, 0, 2.5, 0, 16, 5, 13, [0x7d848c,0x6c737b,0x8a919a], 3);      // rocky island
+  blob(g, 12, 2, 6, 6, 3, 5, [0x767d85], 3);
+  const towerH = 30;
+  for(let i=0;i<10;i++){                                               // striped tower
+    const y = 4 + i*2.8;
+    const s = 9 - i*0.55;
+    const c = (i%3===2) ? 0xd8342c : 0xf4f4f2;
+    box(g, 0, y, 0, s, 2.8, s, c);
+  }
+  box(g, 0, 4+10*2.8+1, 0, 7.5, 1.6, 7.5, 0x2c2c31);                   // gallery deck
+  for(let i=0;i<8;i++){ const a=i/8*Math.PI*2;                          // railing
+    box(g, Math.cos(a)*3.4, 4+10*2.8+2.2, Math.sin(a)*3.4, 0.5,1.4,0.5, 0x2c2c31); }
+  const lampRoom = box(g, 0, 4+10*2.8+3.6, 0, 4.6, 3.0, 4.6, 0xffe07a, {glow:true});
+  // red roof: shrinking stack
+  for(let i=0;i<4;i++) box(g, 0, 4+10*2.8+5.4+i*1.2, 0, 4.6-i*1.15, 1.2, 4.6-i*1.15, 0xd8342c);
+  box(g, 0, 4+10*2.8+10.4, 0, 0.7, 1.8, 0.7, 0x2c2c31);                // finial
+  // rotating light beams
+  const beamG = new THREE.Group();
+  beamG.position.set(0, 4+10*2.8+3.6, 0);
+  g.add(beamG);
+  box(beamG,  24, 0, 0, 44, 2.2, 2.2, 0xfff2b0, {glow:true, opacity:0.30, cast:false});
+  box(beamG, -24, 0, 0, 44, 2.2, 2.2, 0xfff2b0, {glow:true, opacity:0.30, cast:false});
+  scene.userData.lighthouse = { beamG, lampRoom };
+}
+
+/* ============================== palms, props, beach life ============================== */
+function palm(x, z, h, lean){
+  const g = new THREE.Group();
+  g.position.set(x, 1, z);
+  scene.add(g);
+  let px=0, py=0;
+  for(let i=0;i<h;i++){                                   // curved voxel trunk
+    px += lean*(i/h);
+    box(g, px, py+1.2, 0, 2.6-0.9*i/h, 2.4, 2.6-0.9*i/h, i%2?0x8a6242:0x79553a);
+    py += 2.2;
+  }
+  const top = new THREE.Vector3(px, py+1.5, 0);
+  for(let k=0;k<7;k++){                                   // drooping fronds
+    const a=k/7*Math.PI*2;
+    const dx=Math.cos(a), dz=Math.sin(a);
+    for(let s=1;s<=4;s++){
+      box(g, top.x+dx*s*2.2, top.y + 1.4 - s*s*0.55, top.z+dz*s*2.2,
+          2.6-0.35*s, 1.0, 2.6-0.35*s, s%2?0x3f9e4d:0x358a42, {ry:a});
+    }
+  }
+  blob(g, top.x+1, top.y-0.4, top.z, 1.6,1.6,1.6, [0x6b4a2f], 1.4); // coconuts
+  blob(g, top.x-1.2, top.y-0.6, top.z+0.8, 1.4,1.4,1.4, [0x5d3f28], 1.4);
+  return g;
+}
+palm(-22, 18, 9,  0.55);
+palm( 46, 24, 10, -0.7);
+palm(-58, 30, 8,  0.4);
+palm( 78, 16, 9,  0.6);
+
+// beach umbrella + striped towel + beach ball
+{
+  const g = new THREE.Group(); g.position.set(30, 1, 17); scene.add(g);
+  box(g, 0, 6.5, 0, 0.9, 13, 0.9, 0x8a6242);
+  for(let i=0;i<4;i++){                                    // canopy rings
+    const s = 9 - i*2.4;
+    box(g, 0, 12.2-i*1.1, 0, s, 1.0, s, i%2?0xe84a3f:0xf6f6f4);
+  }
+  blob(g, 0, 8.4, 0, 5.2, 1.4, 5.2, [0xe84a3f], 1.6, {cast:true}); // skirt
+  box(g, 0, 14.2, 0, 1.2, 1.6, 1.2, 0xd8342c);             // finial
+  const towel = box(scene, 26.5, 1.25, 13.5, 7, 0.4, 4.6, 0x3f7fbf, {ry:0.3});
+  for(let i=0;i<3;i++) box(towel, -2+i*2, 0.55, 0, 1.1, 0.1, 4.4, 0xf6f6f4, {cast:false});
+  // beach ball: quartered cube cluster
+  const bg = new THREE.Group(); bg.position.set(34.5, 2.6, 12); scene.add(bg);
+  box(bg, 0, 0.9, 0, 2.4, 1.8, 2.4, 0xe84a3f);
+  box(bg, 0, -0.9, 0, 2.4, 1.8, 2.4, 0xf6f6f4);
+  box(bg, 0, 0, 1.2, 2.5, 1.8, 1.2, 0x3f7fbf);
+  box(bg, 0, 0, -1.2, 2.5, 1.8, 1.2, 0xf2c53d);
+}
+
+// sandcastle with moat, bucket and flag
+{
+  const g = new THREE.Group(); g.position.set(12, 1, 14); scene.add(g);
+  box(g, 0, 0.6, 0, 12, 0.5, 9, 0xdcc07a, {cast:false});                 // wet base / moat floor
+  for(const [tx,tz] of [[-4,-3],[4,-3],[-4,3],[4,3]]){                    // corner towers
+    box(g, tx, 2.6, tz, 3, 4.4, 3, 0xe8cf8e);
+    box(g, tx, 5.2, tz, 3.6, 0.8, 3.6, 0xdcc07a);
+  }
+  box(g, 0, 3.4, 0, 4.6, 6, 4.6, 0xe8cf8e);                               // keep
+  box(g, 0, 6.9, 0, 5.2, 0.9, 5.2, 0xdcc07a);
+  box(g, 0, 8.6, 0, 0.6, 2.8, 0.6, 0x8a6242);                             // flag pole
+  box(g, 1.1, 9.4, 0, 1.8, 1.2, 0.3, 0xe84a3f);                           // flag
+  box(g, 7.5, 1.6, 4.5, 2.6, 2.8, 2.6, 0x8f959c, {rz:0.9});               // tipped bucket
+  box(g, 8.6, 0.6, 5.6, 0.5, 2.2, 0.5, 0x767c83, {rz:0.9});               // handle
+}
+
+// starfish, shells, crab
+{
+  const sf = new THREE.Group(); sf.position.set(4, 1.3, 9); sf.rotation.y = 0.7; scene.add(sf);
+  box(sf, 0,0,0, 1.2, 0.6, 3.4, 0xf26d3b);
+  box(sf, 0,0,0, 3.4, 0.6, 1.2, 0xf26d3b);
+  for(const [a,b] of [[1.1,1.1],[-1.1,1.1],[1.1,-1.1],[-1.1,-1.1]]) box(sf, a,0,b, 1.3,0.6,1.3, 0xef5f2c);
+  box(sf, 0,0.4,0, 0.9, 0.4, 0.9, 0xff8a55, {cast:false});
+  for(let i=0;i<7;i++)                                                // scattered shells
+    box(scene, rand(-40,60), 1.3, rand(7,26), 0.9,0.5,0.9, pick([0xf6e3c5,0xeecfb2,0xfaf0dd]), {cast:false});
+  const crab = new THREE.Group(); crab.position.set(-9, 1.8, 12); crab.rotation.y=-0.6; scene.add(crab);
+  box(crab, 0,0,0, 2.6, 1.5, 2.0, 0xd8342c);
+  box(crab,  1.9, 0.4,  0.9, 1.1, 0.9, 0.9, 0xe84a3f);               // claws
+  box(crab, -1.9, 0.4,  0.9, 1.1, 0.9, 0.9, 0xe84a3f);
+  box(crab,  0.7, 1.0, -0.6, 0.5, 0.7, 0.5, 0x20242a);               // eyes
+  box(crab, -0.7, 1.0, -0.6, 0.5, 0.7, 0.5, 0x20242a);
+  for(const s of [1,-1]) for(let i=0;i<3;i++)                        // legs
+    box(crab, s*1.5, -0.5, -0.6+i*0.6, 1.2, 0.4, 0.4, 0xb52a22);
+}
+
+// a few beach rocks and shrubs
+blob(scene, -35, 2, 20, 4, 2.5, 3.5, [0x8a919a,0x767d85], 2);
+blob(scene,  60, 2, 22, 3, 2, 3,   [0x7d848c], 2);
+blob(scene, -70, 2.5, 14, 3, 3, 3, [0x3f9e4d,0x358a42], 2);
+blob(scene,  15, 2.5, 30, 3.5, 3, 3.5, [0x358a42,0x2f7a3a], 2);
+
+/* boardwalk furniture: lamp posts, bench, bin, sign */
+function lampPost(x){
+  box(scene, x, DECK_Y+7, -12.6, 1.2, 14, 1.2, 0x2c3138);
+  box(scene, x, DECK_Y+14.2, -11.4, 1.0, 1.0, 3.4, 0x2c3138);
+  const lamp = box(scene, x, DECK_Y+13.4, -10.2, 2.0, 2.2, 2.0, 0xffd97a, {glow:true});
+  box(scene, x, DECK_Y+15.0, -10.2, 2.6, 0.7, 2.6, 0x2c3138);
+  return lamp;
+}
+lampPost(-42);
+lampPost(42);
+const warm = new THREE.PointLight(0xffd97a, 30, 70, 1.6);
+warm.position.set(42, DECK_Y+13, -10);
+scene.add(warm);
+
+{ // bench facing the sea
+  const g = new THREE.Group(); g.position.set(14, DECK_Y, -10.5); scene.add(g);
+  for(let i=0;i<3;i++) box(g, 0, 2.6, -0.8+i*0.9, 7, 0.5, 0.8, 0x9a6b45);      // seat slats
+  for(let i=0;i<2;i++) box(g, 0, 4.0+i*1.0, 1.4, 7, 0.9, 0.5, 0x9a6b45);       // backrest
+  for(const s of [1,-1]){
+    box(g, s*3, 1.3, 0, 0.7, 2.6, 2.4, 0x2c3138);
+  }
+}
+{ // trash bin
+  const g = new THREE.Group(); g.position.set(20, DECK_Y, -10.5); scene.add(g);
+  box(g, 0, 1.9, 0, 2.6, 3.8, 2.6, 0x4a6b52);
+  box(g, 0, 4.0, 0, 3.0, 0.7, 3.0, 0x3a5542);
+  box(g, 0, 4.5, 0, 1.4, 0.5, 1.4, 0x2c4232);
+}
+{ // signpost with two arrow boards
+  const g = new THREE.Group(); g.position.set(-34, DECK_Y, 0.2); scene.add(g);
+  box(g, 0, 4.5, 0, 1.0, 9, 1.0, 0x6e4a2e);
+  box(g, 0.8, 7.6, 0, 5.4, 1.5, 0.7, 0x2b7a78, {ry:0.15});
+  box(g, -0.8, 5.9, 0, 4.6, 1.5, 0.7, 0xf6f6f4, {ry:-0.2});
+}
+
+/* a small sailing boat out on the water */
+const boat = new THREE.Group();
+boat.position.set(78, SEA_Y+0.8, -85);
+boat.rotation.y = 0.7;
+scene.add(boat);
+box(boat, 0, 0, 0, 3.4, 1.8, 9, 0x8a5d3b);
+box(boat, 0, 1.1, 4.2, 2.6, 1.4, 1.6, 0x795033);                 // prow
+box(boat, 0, 0.9, 0, 2.6, 0.8, 7.4, 0xa5744c);                   // deck
+box(boat, 0, 5.5, -0.5, 0.6, 9, 0.6, 0x6e4a2e);                  // mast
+for(let i=0;i<6;i++) box(boat, 0.2+i*0.15, 3.0+i*1.1, -0.5, 0.5+i*0.85, 1.0, 3.6-i*0.45, 0xf4f4f2); // sail steps
+box(boat, 0, 10.4, -0.5, 1.4, 0.9, 0.3, 0xe84a3f);               // pennant
+
+/* ============================== seagulls ============================== */
+const gulls = [];
+function makeGull(){
+  const g = new THREE.Group();
+  box(g, 0, 0, 0, 2.8, 1.2, 1.3, 0xffffff);            // body
+  box(g, 1.6, 0.5, 0, 1.2, 1.0, 1.0, 0xf4f6f8);        // head
+  box(g, 2.5, 0.4, 0, 0.9, 0.4, 0.4, 0xf6a83c);        // beak
+  box(g, -1.7, 0.2, 0, 1.2, 0.4, 0.9, 0xdde3e8);       // tail
+  const wl = new THREE.Group(); wl.position.set(-0.2, 0.5, 0.6); g.add(wl);
+  box(wl, 0, 0, 1.6, 1.5, 0.35, 3.2, 0xf4f6f8);
+  const wr = new THREE.Group(); wr.position.set(-0.2, 0.5, -0.6); g.add(wr);
+  box(wr, 0, 0, -1.6, 1.5, 0.35, 3.2, 0xf4f6f8);
+  scene.add(g);
+  return {g, wl, wr};
+}
+for(let i=0;i<3;i++) gulls.push(makeGull());
+// one seagull perched on a fence post
+{
+  const perch = makeGull();
+  perch.g.position.set(36, DECK_Y+4.9, -13.4);
+  perch.g.rotation.y = Math.PI;
+  perch.wl.rotation.x = 0; perch.wr.rotation.x = 0;
+  gulls.push(perch);
+}
+
+/* ============================== animation ============================== */
+const clock = new THREE.Clock();
+const RIDE_SPEED = 15;          // units/s (visual)
+let crankAngle = 0;
+
+function animate(){
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const t = clock.elapsedTime;
+
+  // wheels & cranks
+  wheelR.rotation.z -= (RIDE_SPEED/10)*dt;
+  wheelF.rotation.z -= (RIDE_SPEED/10)*dt;
+  crankAngle -= (RIDE_SPEED/14)*dt;
+  crank.rotation.z = crankAngle;
+  pedalR.rotation.z = -crankAngle;
+  pedalL.rotation.z = -crankAngle;
+
+  // pedaling legs
+  for(const leg of legs) updateLeg(leg, crankAngle);
+
+  // gentle riding bob & sway
+  bikeGroup.position.y = DECK_Y + Math.sin(t*2.3)*0.28;
+  bikeGroup.rotation.x = Math.sin(t*2.3+1)*0.02;
+
+  // scarf flutter
+  for(const s of scarf){
+    s.m.position.y = s.y + Math.sin(t*5 + s.i*1.1)*0.35*(s.i+1)*0.4;
+    s.m.position.z = s.z + Math.sin(t*4 + s.i)*0.25;
+  }
+
+  // waves heave
+  for(const w of waves) w.m.position.y = w.base + Math.sin(t*1.6 + w.phase)*0.55;
+
+  // clouds drift and wrap
+  for(const c of clouds){
+    c.g.position.x += c.speed*dt;
+    if(c.g.position.x > 190) c.g.position.x = -190;
+  }
+
+  // gulls circle (the last one stays perched)
+  for(let i=0;i<3;i++){
+    const gu = gulls[i];
+    const a = t*0.35 + i*2.1;
+    gu.g.position.set(Math.cos(a)*30, 34+Math.sin(t*0.9+i)*2.5, -28+Math.sin(a)*30);
+    gu.g.rotation.y = Math.atan2(-Math.cos(a), -Math.sin(a)) + Math.PI/2;
+    const flap = Math.sin(t*7 + i)*0.55;
+    gu.wl.rotation.x =  flap;
+    gu.wr.rotation.x = -flap;
+  }
+
+  // lighthouse beam spin + lamp pulse
+  const lh = scene.userData.lighthouse;
+  lh.beamG.rotation.y = t*0.7;
+  const pulse = 0.85 + Math.sin(t*2.5)*0.15;
+  lh.lampRoom.material.opacity = pulse;
+
+  // boat bobbing
+  boat.position.y = SEA_Y + 0.8 + Math.sin(t*1.2)*0.45;
+  boat.rotation.z = Math.sin(t*1.0)*0.05;
+  boat.rotation.x = Math.sin(t*0.8+1)*0.04;
+
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+
+addEventListener('resize', ()=>{
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
