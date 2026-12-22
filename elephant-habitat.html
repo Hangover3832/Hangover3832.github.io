@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Elephant Rehabilitation Habitat — Voxel Model</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#a8d9ef;font-family:system-ui,"Segoe UI",Roboto,sans-serif;}
+  #stage{position:fixed;inset:0;}
+  canvas{display:block;}
+  #panel{position:fixed;top:14px;left:14px;z-index:5;max-width:350px;color:#f2f6f8;
+    background:rgba(16,22,28,.78);border:1px solid rgba(255,255,255,.14);
+    border-radius:14px;padding:14px 16px;backdrop-filter:blur(6px);}
+  #panel h1{margin:0 0 2px;font-size:17px;letter-spacing:.3px;}
+  #panel .sub{margin:0 0 10px;font-size:12px;color:#bcd0da;}
+  .legend{display:grid;grid-template-columns:1fr 1fr;gap:5px 12px;font-size:12px;margin-bottom:10px;}
+  .legend div{display:flex;align-items:center;gap:7px;}
+  .chip{width:13px;height:13px;border-radius:3px;flex:0 0 auto;box-shadow:inset 0 0 0 1px rgba(0,0,0,.25);}
+  #panel .note{margin:0;font-size:11.5px;line-height:1.45;color:#c9d8e0;}
+  #hint{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);z-index:5;
+    color:#e8eef2;background:rgba(16,22,28,.66);border-radius:10px;padding:6px 12px;font-size:12px;white-space:nowrap;}
+  #err{position:fixed;inset:0;display:none;align-items:center;justify-content:center;z-index:9;
+    background:#20262c;color:#ffd9d0;font-size:15px;text-align:center;padding:20px;}
+</style>
+</head>
+<body>
+<div id="stage"></div>
+
+<div id="panel">
+  <h1>Elephant Rehabilitation Habitat</h1>
+  <p class="sub">Deliberate voxel model · 1 block = 0.5 m · adult elephant ≈ 3.5 m at the shoulder</p>
+  <div class="legend">
+    <div><span class="chip" style="background:#dcc48e"></span>Access path ≥ 3.5 m</div>
+    <div><span class="chip" style="background:#b39c74"></span>Sheltered yard floor</div>
+    <div><span class="chip" style="background:#3d8fd6"></span>Water basin</div>
+    <div><span class="chip" style="background:#c4653a"></span>Shelter roof</div>
+    <div><span class="chip" style="background:#3f8f44"></span>Shade canopy</div>
+    <div><span class="chip" style="background:#d9b44c"></span>Feed &amp; hay</div>
+    <div><span class="chip" style="background:#8f8f96"></span>Elephant (scale anchor)</div>
+    <div><span class="chip" style="background:#93836b"></span>Perimeter wall</div>
+  </div>
+  <p class="note">A broad roofed yard (16 × 11 m) anchors the centre. Accessible paths connect it to the
+  walled water basin with a flush ramp (east), the shaded grove and lean-to (west), and the feeding pad
+  with trough, hay and browse rack (north). Paths stay ≥ 3.5 m wide with ≥ 2 m clearance from structures;
+  roof beams give 4.5 m headroom — everything is set around the elephant's scale and movement clearance.
+  The adult patrols the spine path, mud wallow and yard; the calf grazes beside the pool ramp.
+  Orientation: feeding north · water east · shade west.</p>
+</div>
+
+<div id="hint">Drag to rotate · scroll to zoom · right-drag / Shift-drag to pan</div>
+<div id="err">Could not start the 3D view. Please check that the Three.js CDN (cdnjs.cloudflare.com)
+is reachable and that WebGL is enabled in this browser.</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function(){
+'use strict';
+if(!window.THREE){ document.getElementById('err').style.display='flex'; return; }
+
+try{
+/* =====================================================================
+   SCALE & LAYOUT RULES
+   1 voxel block = 0.5 m. The adult elephant (~3.5 m at the shoulder,
+   ~6.5 m long including trunk) is the scale anchor and guides the plan:
+   - every accessible path is 7 blocks wide (3.5 m);
+   - structures keep >= 2 m clearance from path edges;
+   - the pool has a flush, rim-free ramp so an elephant can enter;
+   - roof beams sit at 4.5 m headroom, above the elephant's back.
+   Orientation: feeding = north (+z), water = east (+x), shade = west (-x).
+   ===================================================================== */
+const S=0.5, X0=-48, Z0=-36, W=96, D=72;
+
+const C={ grass:0x6aa54e, grassDark:0x578c40, grassLight:0x7fba60,
+  base:0x5c4a37, dirt:0xb39c74, path:0xdcc48e, pathEdge:0xc9ae74,
+  water:0x3d8fd6, waterLight:0x66abe6,
+  stone:0x94949a, stoneDark:0x7b7b82, wall:0x93836b,
+  wood:0x7d5531, woodDark:0x5a3c22,
+  roof:0xc4653a, roofDark:0x9c4a2a, thatch:0xc09545, mud:0x7d6544,
+  hay:0xd9b44c, feed:0x5f4b2e,
+  gray:0x8f8f96, grayDark:0x6e6e75, tusk:0xf3ecd9, eye:0x26262b,
+  leaf:0x3f8f44, leafLight:0x55a955, leafDark:0x2e6d35, bark:0x6d4c2f,
+  shirt:0x3e6fb8, pants:0x474750, skin:0xcf9060 };
+
+const REG={ yard:[-16,-11,15,10], mud:[10,-8,13,-5], feed:[-12,22,12,33],
+  spine:[-3,-35,3,34], east:[4,-2,21,4], west:[-24,-2,-4,4], pool:[22,-9,37,4] };
+const inR=(x,z,r)=> x>=r[0]&&x<=r[2]&&z>=r[1]&&z<=r[3];
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+
+/* voxel registry (deduplicated so blocks never z-fight) */
+const vox=[], seen=new Set();
+function put(x,y,z,c){ const k=x+','+y+','+z; if(seen.has(k))return; seen.add(k); vox.push({x,y,z,c}); }
+function box(x0,x1,y0,y1,z0,z1,c){
+  for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++)for(let z=z0;z<=z1;z++)put(x,y,z,c);
+}
+
+/* ---------------- ground: grass, dirt yards, sand paths ---------------- */
+function pathEdgeAt(x,z){
+  for(const r of [REG.spine,REG.east,REG.west])
+    if(inR(x,z,r)&&(x===r[0]||x===r[2]||z===r[1]||z===r[3])) return true;
+  return false;
+}
+for(let x=X0;x<X0+W;x++)for(let z=Z0;z<Z0+D;z++){
+  put(x,-2,z,C.base);                       // earth base so the site reads as a solid block
+  if(inR(x,z,REG.pool)) continue;           // pool replaces this ground cell with water
+  let c;
+  if(inR(x,z,REG.spine)||inR(x,z,REG.east)||inR(x,z,REG.west))
+    c = pathEdgeAt(x,z) ? C.pathEdge : C.path;
+  else if(inR(x,z,REG.mud)) c = C.mud;      // mud wallow inside the yard
+  else if(inR(x,z,REG.yard)||inR(x,z,REG.feed)) c = C.dirt;
+  else { const t=Math.random(); c = t<0.10?C.grassDark : t<0.18?C.grassLight : C.grass; }
+  put(x,-1,z,c);
+}
+
+/* ---------------- water basin (east) with flush ramp ---------------- */
+const waterIdxs=[];
+for(let x=REG.pool[0];x<=REG.pool[2];x++)for(let z=REG.pool[1];z<=REG.pool[3];z++){
+  waterIdxs.push(vox.length);
+  put(x,-1,z, Math.random()<0.16 ? C.waterLight : C.water);
+}
+for(let x=21;x<=38;x++)for(let z=-10;z<=5;z++){
+  if(!(x===21||x===38||z===-10||z===5)) continue;   // rim ring only
+  if(x===21&&z>=-2&&z<=4) continue;                 // ramp: path meets the water edge, no step
+  put(x,0,z, Math.random()<0.12 ? C.stoneDark : C.stone);
+}
+
+/* ---------------- perimeter wall + south gate ---------------- */
+box(47,47,0,3,-36,-36,C.woodDark); box(47,47,0,3,35,35,C.woodDark);   // corner posts
+box(-4,-4,0,4,Z0,Z0,C.wood); box(4,4,0,4,Z0,Z0,C.wood);               // gate posts
+box(-3,3,4,4,Z0,Z0,C.woodDark);                                       // gate lintel
+for(let x=X0;x<X0+W;x++)for(const z of [Z0,Z0+D-1]){
+  if(z===Z0 && x>=-3 && x<=3) continue;                               // gate opening
+  if(((x-X0)%6)===0) box(x,x,0,3,z,z,C.woodDark);
+  else box(x,x,0,2,z,z,C.wall);
+}
+for(let z=Z0+1;z<Z0+D-1;z++)for(const x of [X0,X0+W-1]){
+  if(((z-Z0)%6)===0) box(x,x,0,3,z,z,C.woodDark);
+  else box(x,x,0,2,z,z,C.wall);
+}
+
+/* ---------------- broad sheltered yard (centre) ---------------- */
+box(-18,17,10,11,-13,12,C.roof);                                      // thick voxel roof slab
+for(const px of [-17,-6,5,16])for(const pz of [-13,12])
+  box(px,px,0,9,pz,pz,C.wood);                                        // posts, 5 m tall
+box(-17,16,9,9,-13,-13,C.woodDark); box(-17,16,9,9,12,12,C.woodDark); // edge beams
+box(-6,-6,9,9,-13,12,C.woodDark);  box(5,5,9,9,-13,12,C.woodDark);    // cross beams (4.5 m headroom)
+
+/* ---------------- shade grove lean-to (west) ---------------- */
+for(const p of [[-31,0],[-26,0],[-31,4],[-26,4]]) box(p[0],p[0],0,5,p[1],p[1],C.wood);
+box(-32,-25,5,6,-1,5,C.thatch);
+
+/* ---------------- trees ---------------- */
+function tree(x,z,r,h){
+  box(x,x,0,h-1,z,z,C.bark);
+  for(let dx=-r;dx<=r;dx++)for(let dz=-r;dz<=r;dz++)for(let dy=0;dy<=2*r-2;dy++){
+    const v=(dx*dx+dz*dz)/(r*r) + ((dy-(r-1))*(dy-(r-1)))/((r-1)*(r-1));
+    if(v<=1.02){ const t=Math.random();
+      put(x+dx,h+dy,z+dz, t<0.55?C.leaf : t<0.8?C.leafLight : C.leafDark); }
+  }
+}
+tree(-38,-6,3,5); tree(-31,7,3,5); tree(-25,-8,3,5); tree(-41,3,2,5); tree(-36,-9,2,5); // grove
+tree(28,24,2,5); tree(34,-22,2,5); tree(-30,26,2,5); tree(20,-30,2,5); tree(-44,-30,2,5); tree(44,28,2,5);
+
+/* ---------------- feeding pad (north) ---------------- */
+// feed store hut, door faces the spine path
+for(let x=-12;x<=-5;x++)for(let z=24;z<=29;z++)for(let y=0;y<=4;y++){
+  if(!(x===-12||x===-5||z===24||z===29)) continue;      // walls only
+  if(x===-5 && z>=26 && z<=27 && y<=2) continue;        // doorway
+  put(x,y,z,C.wood);
+}
+box(-13,-4,5,6,23,30,C.roofDark);
+// troughs (keeper works alongside)
+for(let x=5;x<=10;x++)for(let z=23;z<=25;z++)for(let y=0;y<=1;y++){
+  const border=(x===5||x===10||z===23||z===25);
+  put(x,y,z, border?C.wood:C.feed);
+}
+// hay bales
+box(6,8,0,2,28,30,C.hay); box(10,12,0,1,28,29,C.hay);
+// browse rack with hanging foliage
+box(-10,-10,0,3,32,32,C.woodDark); box(-4,-4,0,3,32,32,C.woodDark);
+box(-10,-4,3,3,32,32,C.wood);
+put(-9,2,32,C.leaf); put(-7,2,32,C.leafLight); put(-5,2,32,C.leaf);
+
+/* ---------------- scattered rocks and bushes ---------------- */
+for(const p of [[20,-14],[26,10],[-20,-16],[-34,14],[16,18],[-16,-28],[38,14],[-44,10],[8,-30],[30,-30]]){
+  put(p[0],0,p[1],C.stone); if(Math.random()<0.6)put(p[0],1,p[1],C.stoneDark);
+  put(p[0]+1,0,p[1],C.stoneDark);
+}
+for(const p of [[18,-8],[-18,-16],[12,-22],[-10,-20],[24,-26],[-26,-26],[40,-14],[-38,-26]]){
+  put(p[0],0,p[1],C.leafDark); if(Math.random()<0.5)put(p[0],1,p[1],C.leaf);
+}
+
+/* ---------------- elephants: the scale anchors (animated) ---------------- */
+// Each elephant is collected as a list of blocks in local space, facing +x.
+// The meshes are built once the renderer exists (see below) and then walked
+// along patrol routes by the animation loop.
+function adultBlocks(){
+  const b=[];
+  const B=(a,c,y0,y1,c0,c1,col)=>{
+    for(let x=a;x<=c;x++)for(let y=y0;y<=y1;y++)for(let z=c0;z<=c1;z++)b.push({x,y,z,col});
+  };
+  // Adult, ~6.5 m long, 3.5 m at the shoulder — its bulk against the 3.5 m
+  // spine path shows the clearance as it walks gate -> yard -> mud wallow.
+  B(1,2,0,2,-2,-1,C.gray);  B(1,2,0,2,0,1,C.gray);        // front legs
+  B(-3,-2,0,2,-2,-1,C.gray); B(-3,-2,0,2,0,1,C.gray);     // hind legs
+  B(-4,3,3,5,-2,1,C.gray);  B(-3,2,6,6,-1,0,C.gray);      // body + rounded back
+  for(let x=4;x<=6;x++)for(let y=3;y<=6;y++)for(let z=-2;z<=1;z++){   // head with eyes
+    b.push({x,y,z,col:(x===6 && y===5 && (z===-2||z===1)) ? C.eye : C.gray});
+  }
+  B(7,7,0,4,-1,0,C.gray);   B(8,8,0,1,-1,0,C.grayDark);   // trunk, tip resting forward
+  B(3,5,4,6,-3,-3,C.grayDark); B(3,5,4,6,2,2,C.grayDark); // ears
+  B(7,7,1,2,-2,-2,C.tusk);  B(7,7,1,2,1,1,C.tusk);        // tusks
+  B(-5,-5,3,5,-1,-1,C.gray); B(-6,-6,2,3,-1,-1,C.grayDark); // tail
+  return b;
+}
+
+// Calf (~2 m shoulder), same palette, smaller proportions.
+function calfBlocks(){
+  const b=[];
+  const B=(a,c,y0,y1,c0,c1,col)=>{
+    for(let x=a;x<=c;x++)for(let y=y0;y<=y1;y++)for(let z=c0;z<=c1;z++)b.push({x,y,z,col});
+  };
+  B(1,2,0,1,-1,-1,C.gray); B(1,2,0,1,1,1,C.gray);
+  B(-2,-1,0,1,-1,-1,C.gray); B(-2,-1,0,1,1,1,C.gray);
+  B(-2,2,2,3,-1,1,C.gray);
+  for(let x=3;x<=4;x++)for(let y=2;y<=4;y++)for(let z=-1;z<=1;z++){
+    b.push({x,y,z,col:(x===4 && y===3 && (z===-1||z===1)) ? C.eye : C.gray});
+  }
+  B(5,5,0,2,0,0,C.gray); B(6,6,0,0,0,0,C.grayDark);
+  B(2,3,3,4,-2,-2,C.grayDark); B(2,3,3,4,2,2,C.grayDark);
+  B(-3,-3,2,3,0,0,C.gray);
+  return b;
+}
+
+/* ---------------- keeper figure (2 m) for human scale ---------------- */
+box(12,13,0,1,24,24,C.pants); box(12,13,2,2,24,24,C.shirt); box(12,13,3,3,24,24,C.skin);
+
+/* =====================================================================
+   RENDER: one instanced mesh of slightly shrunk cubes, so every block
+   reads as a discrete voxel with visible seams and crisp shadows.
+   ===================================================================== */
+const scene=new THREE.Scene();
+{ // sky gradient background
+  const c=document.createElement('canvas'); c.width=2; c.height=256;
+  const g=c.getContext('2d');
+  const gr=g.createLinearGradient(0,0,0,256);
+  gr.addColorStop(0,'#5aa7d6'); gr.addColorStop(0.55,'#a8d9ef'); gr.addColorStop(1,'#e2f0ec');
+  g.fillStyle=gr; g.fillRect(0,0,2,256);
+  scene.background=new THREE.CanvasTexture(c);
+}
+scene.fog=new THREE.Fog(0xdfeeea,90,240);
+
+const camera=new THREE.PerspectiveCamera(45, innerWidth/innerHeight, 0.1, 600);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth,innerHeight);
+renderer.shadowMap.enabled=true;
+renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+document.getElementById('stage').appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xcfe5f5,0x9a916b,0.6));
+const sun=new THREE.DirectionalLight(0xffe8c8,1.0);
+sun.position.set(45,65,30);
+sun.castShadow=true;
+sun.shadow.mapSize.set(2048,2048);
+sun.shadow.camera.left=-48; sun.shadow.camera.right=48;
+sun.shadow.camera.top=48;   sun.shadow.camera.bottom=-48;
+sun.shadow.camera.near=20;  sun.shadow.camera.far=170;
+sun.shadow.bias=-0.0002;    sun.shadow.normalBias=0.05;
+scene.add(sun); scene.add(sun.target);
+
+const geo=new THREE.BoxGeometry(S*0.96,S*0.96,S*0.96);  // small gap -> visible block seams
+const mat=new THREE.MeshLambertMaterial({color:0xffffff});
+const mesh=new THREE.InstancedMesh(geo,mat,vox.length);
+{
+  const m4=new THREE.Matrix4(), col=new THREE.Color();
+  for(let i=0;i<vox.length;i++){
+    const v=vox[i];
+    m4.makeTranslation(v.x*S, v.y*S, v.z*S);
+    mesh.setMatrixAt(i,m4);
+    col.setHex(v.c);
+    col.offsetHSL(0,0,(Math.random()-0.5)*0.06);   // subtle per-block tint variation
+    mesh.setColorAt(i,col);
+  }
+  mesh.instanceMatrix.needsUpdate=true;
+  if(mesh.instanceColor) mesh.instanceColor.needsUpdate=true;
+}
+mesh.castShadow=true; mesh.receiveShadow=true;
+scene.add(mesh);
+
+/* ---------------- elephant patrol: separate groups walked by the loop ---------------- */
+function makeElephantMesh(blocks){
+  const im=new THREE.InstancedMesh(geo,mat,blocks.length);
+  const m4=new THREE.Matrix4(), col=new THREE.Color();
+  for(let i=0;i<blocks.length;i++){
+    const v=blocks[i];
+    m4.makeTranslation(v.x*S,v.y*S,v.z*S);
+    im.setMatrixAt(i,m4);
+    col.setHex(v.col); col.offsetHSL(0,0,(Math.random()-0.5)*0.06);
+    im.setColorAt(i,col);
+  }
+  im.instanceMatrix.needsUpdate=true;
+  if(im.instanceColor) im.instanceColor.needsUpdate=true;
+  im.castShadow=true; im.receiveShadow=true;
+  const g=new THREE.Group(); g.add(im); scene.add(g);
+  return g;
+}
+const walkers=[];
+function addWalker(group,route,speed){
+  const wp=route.map(p=>({x:p[0]*S,z:p[1]*S}));
+  group.position.set(wp[0].x,0,wp[0].z);
+  group.rotation.y=Math.atan2(-(wp[1].z-wp[0].z),wp[1].x-wp[0].x);
+  walkers.push({group,wp,i:1,speed,t:Math.random()*6});
+}
+// Adult: gate -> spine path -> through the mud wallow -> circuit of the yard -> back.
+addWalker(makeElephantMesh(adultBlocks()),
+  [[2,-32],[2,-10],[11,-7],[11,7],[-11,7],[-11,-9],[-2,-12],[-2,-32]], 1.15);
+// Calf: small grazing circuit on the path beside the pool ramp (kept clear of the rim).
+addWalker(makeElephantMesh(calfBlocks()),
+  [[6,-1],[14,-1],[14,3],[6,3]], 0.7);
+
+/* ---------------- floating zone labels ---------------- */
+function makeLabel(text,wx,wy,wz,scale){
+  const c=document.createElement('canvas'); c.width=512; c.height=128;
+  const g=c.getContext('2d');
+  g.fillStyle='rgba(18,24,30,0.82)';
+  g.beginPath();
+  if(g.roundRect) g.roundRect(10,10,492,108,26); else g.rect(10,10,492,108);
+  g.fill();
+  g.strokeStyle='rgba(255,255,255,0.25)'; g.lineWidth=3; g.stroke();
+  let fs=46;
+  g.font='600 '+fs+'px system-ui, sans-serif';
+  while(g.measureText(text).width>450 && fs>20){ fs-=2; g.font='600 '+fs+'px system-ui, sans-serif'; }
+  g.fillStyle='#f4f7f9'; g.textAlign='center'; g.textBaseline='middle';
+  g.fillText(text,256,66);
+  const sp=new THREE.Sprite(new THREE.SpriteMaterial({
+    map:new THREE.CanvasTexture(c), transparent:true, depthWrite:false }));
+  sp.position.set(wx,wy,wz);
+  sp.scale.set(9*scale,2.25*scale,1);
+  scene.add(sp);
+}
+makeLabel('SHELTERED YARD', 0, 8.4, 0, 1);
+makeLabel('WATER', 14.75, 4.6, -1.25, 0.85);
+makeLabel('SHADE GROVE', -16.5, 7.8, -0.5, 0.85);
+makeLabel('FEEDING', 0, 6.8, 13.5, 0.85);
+makeLabel('ACCESS PATH ≥ 3.5 m', 0, 3.4, -12, 0.7);
+makeLabel('GATE', 0, 3.4, -17.5, 0.6);
+
+/* ---------------- orbit controls (drag / wheel / pan, touch pinch) ---------------- */
+let theta=-0.95, phi=1.05, dist=62, autoRotate=true;
+const target=new THREE.Vector3(0,1.5,0);
+function updateCamera(){
+  const sp=Math.sin(phi);
+  camera.position.set(
+    target.x + dist*sp*Math.cos(theta),
+    target.y + dist*Math.cos(phi),
+    target.z + dist*sp*Math.sin(theta));
+  camera.lookAt(target);
+}
+const el=renderer.domElement;
+const pointers=new Map();
+let pinchDist=0;
+const rightV=new THREE.Vector3(), upV=new THREE.Vector3();
+function pan(dx,dy){
+  const k=dist*0.0011;
+  rightV.setFromMatrixColumn(camera.matrix,0);
+  upV.setFromMatrixColumn(camera.matrix,1);
+  target.addScaledVector(rightV,-dx*k).addScaledVector(upV,dy*k);
+  target.x=clamp(target.x,-26,26); target.z=clamp(target.z,-20,20); target.y=clamp(target.y,0,10);
+}
+el.addEventListener('pointerdown',e=>{
+  el.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY,button:e.button,shift:e.shiftKey});
+  if(pointers.size===2){
+    const p=[...pointers.values()];
+    pinchDist=Math.hypot(p[0].x-p[1].x,p[0].y-p[1].y);
+  }
+  autoRotate=false;
+});
+el.addEventListener('pointermove',e=>{
+  const p=pointers.get(e.pointerId);
+  if(!p) return;
+  const dx=e.clientX-p.x, dy=e.clientY-p.y;
+  p.x=e.clientX; p.y=e.clientY;
+  if(pointers.size===1){
+    if(p.button===2||p.shift) pan(dx,dy);
+    else{ theta+=dx*0.005; phi=clamp(phi-dy*0.005,0.18,1.5); }
+  }else if(pointers.size===2 && pinchDist>0){
+    const q=[...pointers.values()];
+    const d=Math.hypot(q[0].x-q[1].x,q[0].y-q[1].y);
+    if(d>0) dist=clamp(dist*pinchDist/d,18,160);
+    pinchDist=d;
+  }
+});
+const clearPointer=e=>{ pointers.delete(e.pointerId); if(pointers.size<2)pinchDist=0; };
+el.addEventListener('pointerup',clearPointer);
+el.addEventListener('pointercancel',clearPointer);
+el.addEventListener('wheel',e=>{
+  e.preventDefault();
+  dist=clamp(dist*Math.pow(1.0015,e.deltaY),18,160);
+  autoRotate=false;
+},{passive:false});
+el.addEventListener('contextmenu',e=>e.preventDefault());
+addEventListener('resize',()=>{
+  camera.aspect=innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+
+/* ---------------- animation loop ---------------- */
+const clock=new THREE.Clock();
+let shimmerT=0;
+const colTmp=new THREE.Color();
+renderer.setAnimationLoop(()=>{
+  const dt=clock.getDelta();
+  if(autoRotate) theta+=dt*0.08;
+  shimmerT+=dt;
+  if(shimmerT>0.4 && waterIdxs.length){           // gentle glints on the water blocks
+    shimmerT=0;
+    for(let i=0;i<16;i++){
+      const idx=waterIdxs[(Math.random()*waterIdxs.length)|0];
+      colTmp.setHex(Math.random()<0.5?C.waterLight:C.water);
+      mesh.setColorAt(idx,colTmp);
+    }
+    mesh.instanceColor.needsUpdate=true;
+  }
+  for(const w of walkers){                        // patrol: walk, turn, bob
+    const cur=w.group.position, tgt=w.wp[w.i];
+    const dx=tgt.x-cur.x, dz=tgt.z-cur.z, d=Math.hypot(dx,dz);
+    if(d<0.06){ w.i=(w.i+1)%w.wp.length; continue; }
+    const step=Math.min(w.speed*dt,d);
+    cur.x+=dx/d*step; cur.z+=dz/d*step;
+    const want=Math.atan2(-dz,dx), r=w.group.rotation.y;
+    let da=(want-r)%(Math.PI*2);
+    if(da>Math.PI)da-=Math.PI*2; if(da<-Math.PI)da+=Math.PI*2;
+    w.group.rotation.y=r+da*Math.min(1,dt*4);
+    w.t+=dt; cur.y=Math.abs(Math.sin(w.t*3.2))*0.07;   // gentle walking bob
+  }
+  updateCamera();
+  renderer.render(scene,camera);
+});
+
+}catch(e){
+  document.getElementById('err').style.display='flex';
+  console.error(e);
+}
+})();
+</script>
+</body>
+</html>
